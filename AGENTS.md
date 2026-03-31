@@ -30,9 +30,22 @@ except ImportError:
     sys.exit(1)
 
 try:
-    from deep_translator import GoogleTranslator
+    from deep_translator import GoogleTranslator as DeepGoogleTranslator
+    HAS_DEEP_TRANSLATOR = True
 except ImportError:
-    print("Error: deep-translator not installed. Run: pip install deep-translator")
+    HAS_DEEP_TRANSLATOR = False
+
+try:
+    import googletrans
+    from googletrans import Translator as GooglyTranslator
+    HAS_GOOGLETANS = True
+except ImportError:
+    HAS_GOOGLETANS = False
+
+if not HAS_DEEP_TRANSLATOR and not HAS_GOOGLETANS:
+    print("Error: No translation library available. Install one of:")
+    print("  pip install deep-translator  (recommended)")
+    print("  pip install googletrans>=4.0.0-rc1")
     sys.exit(1)
 
 try:
@@ -55,7 +68,6 @@ def slugify(text: str) -> str:
 class YouTubeTranscriptExtractor:
     def __init__(self, output_dir: str = "~/youtube-transcripts"):
         self.output_dir = Path(output_dir).expanduser()
-        self.translator = GoogleTranslator(source='en', target='vi')
         self.summarizer = None
 
     def extract_video_id(self, url: str) -> str:
@@ -95,17 +107,16 @@ class YouTubeTranscriptExtractor:
         current_time = None
         for entry in transcript:
             start = entry['start']
-            duration = entry['duration']
             text = entry['text'].replace('\n', ' ').strip()
 
             if start - (current_time or 0) >= 30 or current_time is None:
                 timestamp = self.format_timestamp(start)
-                lines.append(f"\n## [{timestamp}]\n")
+                lines.append(f"\n[{timestamp}]\n")
                 current_time = start
 
-            lines.append(f" {text}")
+            lines.append(f"{text}")
 
-        return ''.join(lines).strip()
+        return '\n'.join(lines).strip()
 
     def translate_to_vietnamese(self, text: str, chunk_size: int = 4500) -> str:
         chunks = [text[i:i+chunk_size] for i in range(0, len(text), chunk_size)]
@@ -113,13 +124,31 @@ class YouTubeTranscriptExtractor:
 
         print(f"Translating {len(chunks)} chunks to Vietnamese...")
         for i, chunk in enumerate(chunks, 1):
-            try:
-                translated = self.translator.translate(chunk)
+            translated = None
+            error_msg = None
+
+            if HAS_DEEP_TRANSLATOR:
+                try:
+                    translator = DeepGoogleTranslator(source='en', target='vi')
+                    translated = translator.translate(chunk)
+                    print(f"  Chunk {i}/{len(chunks)} done (deep-translator)")
+                except Exception as e:
+                    error_msg = str(e)
+                    print(f"  Warning: deep-translator failed for chunk {i}: {e}")
+
+            if translated is None and HAS_GOOGLETANS:
+                try:
+                    translator = GooglyTranslator()
+                    result = translator.translate(chunk, src='en', dest='vi')
+                    translated = result.text
+                    print(f"  Chunk {i}/{len(chunks)} done (googletrans fallback)")
+                except Exception as e:
+                    print(f"  Warning: googletrans fallback also failed for chunk {i}: {e}")
+
+            if translated:
                 translated_chunks.append(translated)
-                print(f"  Chunk {i}/{len(chunks)} done")
-            except Exception as e:
-                print(f"  Warning: Failed to translate chunk {i}: {e}")
-                translated_chunks.append(f"[Translation failed for this chunk]")
+            else:
+                translated_chunks.append(f"[Translation failed for this chunk: {error_msg}]")
 
         return '\n'.join(translated_chunks)
 
@@ -133,45 +162,99 @@ class YouTubeTranscriptExtractor:
             )
         return self.summarizer
 
-    def summarize_text(self, text: str, max_chunk: int = 1000) -> str:
-        try:
-            summarizer = self.get_summarizer()
-            chunks = [text[i:i+max_chunk] for i in range(0, min(len(text), 3000), max_chunk)]
+    def extract_clean_text(self, transcript_text: str) -> str:
+        text_lines = []
+        for line in transcript_text.split('\n'):
+            if re.match(r'\[\d{2}:\d{2}\]', line):
+                text_part = re.sub(r'^\[\d{2}:\d{2}\]\s*', '', line)
+                if text_part:
+                    text_lines.append(text_part)
+            elif line.strip():
+                text_lines.append(line)
+        return ' '.join(text_lines)
 
-            if not chunks:
-                return "Text too short to summarize."
+    def generate_summary_content(self, transcript_text: str, metadata: dict) -> str:
+        clean_text = self.extract_clean_text(transcript_text)
+        word_count = len(clean_text.split())
 
-            print(f"Summarizing {len(chunks)} chunks...")
-            summaries = []
+        sentences = re.split(r'[.!?]+', clean_text)
+        important_keywords = [
+            'important', 'key', 'main', 'first', 'second', 'finally',
+            'step', 'how to', 'what is', 'why', 'tip', 'trick',
+            'learn', 'understand', 'remember', 'note', 'because',
+            'best', 'worst', 'better', 'vs', 'compare', 'example'
+        ]
 
-            for i, chunk in enumerate(chunks[:3], 1):
-                result = summarizer(
-                    chunk,
-                    max_length=200,
-                    min_length=80,
-                    do_sample=False
-                )
-                summaries.append(result[0]['summary_text'])
-                print(f"  Chunk {i}/{min(len(chunks), 3)} done")
+        key_points = []
+        seen = set()
+        for s in sentences:
+            s = s.strip()
+            if len(s) > 50 and any(kw in s.lower() for kw in important_keywords):
+                if s.lower()[:50] not in seen:
+                    seen.add(s.lower()[:50])
+                    key_points.append(s)
+        key_points = key_points[:10]
 
-            full_summary = ' '.join(summaries)
+        insights = []
+        if 'step' in clean_text.lower() or 'how to' in clean_text.lower():
+            insights.append("- Video có hướng dẫn từng bước")
+        if '?' in clean_text:
+            insights.append("- Video trả lời các câu hỏi quan trọng")
+        if word_count > 2000:
+            insights.append("- Video dài, chứa nhiều thông tin chi tiết")
+        else:
+            insights.append("- Video ngắn gọn, tập trung vào điểm chính")
+        insights.append(f"- Tổng số từ: ~{word_count} từ")
 
-            if len(full_summary) > 500:
-                result = summarizer(
-                    full_summary,
-                    max_length=200,
-                    min_length=80,
-                    do_sample=False
-                )
-                return result[0]['summary_text']
+        overview = clean_text[:300] + '...' if len(clean_text) > 300 else clean_text
 
-            return full_summary
+        title = metadata.get('title') or 'Unknown Title'
+        channel = metadata.get('channel') or 'Unknown Channel'
+        url = metadata.get('url') or ''
 
-        except Exception as e:
-            print(f"Warning: Summarization failed: {e}")
-            return "[Summarization failed - see full transcript below]"
+        summary_content = f"""# {title} - Tóm tắt
 
-    def extract_video_title(self, video_id: str) -> str:
+**Tiêu đề gốc:** {title}
+**Kênh:** {channel}
+**Link:** {url}
+**Độ dài:** ~{word_count} từ
+**Ngày tạo:** {datetime.now().strftime('%Y-%m-%d %H:%M')}
+
+---
+
+## Tổng quan
+
+{overview}
+
+## Các điểm chính
+
+"""
+
+        for i, point in enumerate(key_points, 1):
+            summary_content += f"{i}. {point.strip()}\n\n"
+
+        summary_content += """## Insights
+
+"""
+        for insight in insights:
+            summary_content += f"{insight}\n"
+
+        summary_content += """
+## Hành động tiếp theo
+
+- Đọc lại transcript gốc để hiểu sâu hơn
+- Thực hành các concepts được đề cập
+- Lưu vào folder knowledge base phù hợp
+- Chia sẻ với người khác nếu thấy hữu ích
+
+---
+
+*Tự động tạo bởi YouTube Transcript Skill*
+"""
+
+        return summary_content
+
+    def extract_video_info(self, video_id: str) -> dict:
         try:
             import urllib.request
             import json
@@ -179,11 +262,14 @@ class YouTubeTranscriptExtractor:
             url = f"https://noembed.com/embed?url=https://www.youtube.com/watch?v={video_id}"
             with urllib.request.urlopen(url, timeout=5) as response:
                 data = json.loads(response.read().decode())
-                if 'title' in data:
-                    return data['title']
+                return {
+                    'title': data.get('title', ''),
+                    'channel': data.get('author_name', ''),
+                    'url': f"https://www.youtube.com/watch?v={video_id}"
+                }
         except Exception:
             pass
-        return ""
+        return {'title': '', 'channel': '', 'url': f"https://www.youtube.com/watch?v={video_id}"}
 
     def get_output_folder(self, title: str, video_id: str) -> Path:
         timestamp = self.get_timestamp_folder()
@@ -194,22 +280,30 @@ class YouTubeTranscriptExtractor:
             folder_name = f"{video_id}_{timestamp}"
         return self.output_dir / folder_name
 
-    def create_markdown_file(self, output_folder: Path, content: str, filename: str, title: str = "", video_id: str = ""):
+    def save_metadata_json(self, output_folder: Path, video_id: str, info: dict) -> Path:
+        output_path = output_folder / "00_metadata.json"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        metadata = {
+            'video_id': video_id,
+            'title': info.get('title', ''),
+            'channel': info.get('channel', ''),
+            'url': info.get('url', f"https://www.youtube.com/watch?v={video_id}"),
+            'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        }
+
+        with open(output_path, 'w', encoding='utf-8') as f:
+            json.dump(metadata, f, indent=2, ensure_ascii=False)
+
+        print(f"Saved: {output_path}")
+        return output_path
+
+    def save_text_file(self, output_folder: Path, content: str, filename: str) -> Path:
         output_path = output_folder / filename
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        header = f"# {title or 'Untitled'}\n\n"
-        header += f"**Video ID:** {video_id}\n"
-        header += f"**URL:** https://www.youtube.com/watch?v={video_id}\n\n"
-        header += "---\n\n"
-
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        footer = f"\n\n---\n*Generated by YouTube Transcript Skill - {timestamp}*"
-
-        full_content = header + content + footer
-
         with open(output_path, 'w', encoding='utf-8') as f:
-            f.write(full_content)
+            f.write(content)
 
         print(f"Saved: {output_path}")
         return output_path
@@ -220,11 +314,11 @@ class YouTubeTranscriptExtractor:
         video_id = self.extract_video_id(youtube_url)
         print(f"Video ID: {video_id}")
 
-        title = self.extract_video_title(video_id)
-        if title:
-            print(f"Title: {title}")
+        video_info = self.extract_video_info(video_id)
+        if video_info['title']:
+            print(f"Title: {video_info['title']}")
 
-        output_folder = self.get_output_folder(title, video_id)
+        output_folder = self.get_output_folder(video_info['title'], video_id)
         print(f"Output folder: {output_folder}")
 
         print("\nFetching transcript...")
@@ -232,34 +326,17 @@ class YouTubeTranscriptExtractor:
         original_text = self.format_transcript_text(transcript)
         print(f"Transcript length: {len(original_text)} characters")
 
-        self.create_markdown_file(
-            output_folder,
-            f"## Original Transcript\n\n{original_text}",
-            "original.md",
-            title or f"Original Transcript",
-            video_id
-        )
+        self.save_metadata_json(output_folder, video_id, video_info)
+        self.save_text_file(output_folder, original_text, "01_original.txt")
 
         if summarize:
             print("\nTranslating to Vietnamese...")
             vietnamese_text = self.translate_to_vietnamese(original_text)
+            self.save_text_file(output_folder, vietnamese_text, "02_translation.txt")
 
             print("\nGenerating summary...")
-            summary = self.summarize_text(vietnamese_text)
-
-            summary_content = "## Tom tat\n\n" + summary + "\n\n"
-            summary_content += "## Phan tich\n"
-            summary_content += "- [Diem chinh, y quan trong, insights tu video]\n\n"
-            summary_content += "## Cac buoc/Chuong trinh chinh\n"
-            summary_content += "- [List cac buoc hoac concepts duoc cover]\n"
-
-            self.create_markdown_file(
-                output_folder,
-                summary_content,
-                "summary.md",
-                title or f"Summary",
-                video_id
-            )
+            summary_content = self.generate_summary_content(vietnamese_text, video_info)
+            self.save_text_file(output_folder, summary_content, "03_summary.md")
 
         print(f"\nDone! Files saved to: {output_folder}")
         return str(output_folder)
@@ -308,6 +385,25 @@ if __name__ == "__main__":
 
 ---
 
+## Translation Fallback Logic
+
+The translator uses a two-tier fallback system:
+
+```python
+# Step 1: Try deep-translator (recommended)
+if HAS_DEEP_TRANSLATOR:
+    translator = DeepGoogleTranslator(source='en', target='vi')
+    translated = translator.translate(chunk)
+
+# Step 2: Fallback to googletrans if deep-translator fails
+if translated is None and HAS_GOOGLETANS:
+    translator = GooglyTranslator()
+    result = translator.translate(chunk, src='en', dest='vi')
+    translated = result.text
+```
+
+---
+
 ## Key Functions
 
 ### slugify(text)
@@ -329,6 +425,53 @@ def slugify(text: str) -> str:
 # Example: "AI Scuffed Programming" -> "ai-scuffed-programming"
 ```
 
+### generate_summary_content(transcript_text, metadata)
+Generates structured summary markdown from Vietnamese transcript text:
+- Extracts clean text (removes timestamps)
+- Identifies key sentences via keyword heuristics
+- Generates overview, key points, insights
+- Returns formatted markdown string
+
+```python
+def generate_summary_content(self, transcript_text: str, metadata: dict) -> str:
+    # Extract clean text
+    clean_text = self.extract_clean_text(transcript_text)
+    word_count = len(clean_text.split())
+
+    # Key sentences via keyword matching
+    sentences = re.split(r'[.!?]+', clean_text)
+    important_keywords = [
+        'important', 'key', 'main', 'first', 'second', 'finally',
+        'step', 'how to', 'what is', 'why', 'tip', 'trick',
+        'learn', 'understand', 'remember', 'note', 'because',
+        'best', 'worst', 'better', 'vs', 'compare', 'example'
+    ]
+
+    key_points = []
+    seen = set()
+    for s in sentences:
+        s = s.strip()
+        if len(s) > 50 and any(kw in s.lower() for kw in important_keywords):
+            if s.lower()[:50] not in seen:
+                seen.add(s.lower()[:50])
+                key_points.append(s)
+    key_points = key_points[:10]
+
+    # Insights generation
+    insights = []
+    if 'step' in clean_text.lower() or 'how to' in clean_text.lower():
+        insights.append("- Video có hướng dẫn từng bước")
+    if '?' in clean_text:
+        insights.append("- Video trả lời các câu hỏi quan trọng")
+    if word_count > 2000:
+        insights.append("- Video dài, chứa nhiều thông tin chi tiết")
+    else:
+        insights.append("- Video ngắn gọn, tập trung vào điểm chính")
+    insights.append(f"- Tổng số từ: ~{word_count} từ")
+
+    # Build and return markdown...
+```
+
 ### get_output_folder(title, video_id)
 Creates folder name with timestamp to avoid duplicates:
 ```
@@ -342,20 +485,78 @@ Creates folder name with timestamp to avoid duplicates:
 
 ```
 ~/youtube-transcripts/{video-title-slug}_{timestamp}/
-├── original.md      # Original English transcript
-└── summary.md       # Summary + analysis in Vietnamese
+├── 00_metadata.json     # Video metadata (title, channel, url, timestamp)
+├── 01_original.txt      # Original English transcript (plain text)
+├── 02_translation.txt   # Vietnamese translation (plain text)
+└── 03_summary.md        # Summary + analysis (Vietnamese markdown)
+```
+
+### 00_metadata.json Format
+```json
+{
+  "video_id": "dQw4w9WgXcQ",
+  "title": "Video Title",
+  "channel": "Channel Name",
+  "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  "timestamp": "2026-03-31 14:30:52"
+}
+```
+
+### 03_summary.md Format
+```markdown
+# {title} - Tóm tắt
+
+**Tiêu đề gốc:** {title}
+**Kênh:** {channel}
+**Link:** {url}
+**Độ dài:** ~{word_count} từ
+**Ngày tạo:** {datetime}
+
+---
+
+## Tổng quan
+
+{overview - first 300 characters}
+
+## Các điểm chính
+
+1. {key_point_1}
+2. {key_point_2}
+...
+
+## Insights
+
+- {insight_1}
+- {insight_2}
+...
+
+## Hành động tiếp theo
+
+- Đọc lại transcript gốc để hiểu sâu hơn
+- Thực hành các concepts được đề cập
+- Lưu vào folder knowledge base phù hợp
+- Chia sẻ với người khác nếu thấy hữu ích
+
+---
+
+*Tự động tạo bởi YouTube Transcript Skill*
 ```
 
 ---
 
 ## Installation Instructions
 
-### Quick Install
+### Recommended (deep-translator)
 ```bash
 pip install youtube-transcript-api deep-translator transformers torch
 ```
 
-### Alternative for Faster Installation (CPU-only)
+### Alternative with Fallback (googletrans)
+```bash
+pip install youtube-transcript-api deep-translator googletrans>=4.0.0-rc1 transformers torch
+```
+
+### CPU-only PyTorch
 ```bash
 pip install youtube-transcript-api deep-translator transformers torch --index-url https://download.pytorch.org/whl/cpu
 ```
@@ -395,38 +596,12 @@ python youtube_transcript.py "https://www.youtube.com/watch?v=VIDEO_ID" -o "/pat
 
 ## Output Files
 
-After running, the following files are created in `~/youtube-transcripts/{video-title-slug}_{timestamp}/`:
-
 | File | Description |
 |------|-------------|
-| `original.md` | Original English transcript with timestamps |
-| `summary.md` | Summary + analysis in Vietnamese |
-
----
-
-## Summary.md Format
-
-```markdown
-# {Video Title}
-
-**Video ID:** {video_id}
-**URL:** https://www.youtube.com/watch?v={video_id}
-
----
-
-## Tom tat
-{Nội dung tóm tắt bằng tiếng Việt - max 200 words}
-
-## Phan tich
-- [Điểm chính, ý quan trọng, insights từ video]
-
-## Cac buoc/Chuong trinh chinh
-- [List các bước hoặc concepts được cover]
-
----
-
-*Generated by YouTube Transcript Skill - {timestamp}*
-```
+| `00_metadata.json` | Video info (title, channel, URL, timestamp) |
+| `01_original.txt` | Original English transcript (plain text with timestamps) |
+| `02_translation.txt` | Vietnamese translation (plain text) |
+| `03_summary.md` | Summary + analysis in Vietnamese (structured markdown) |
 
 ---
 
@@ -437,7 +612,7 @@ After running, the following files are created in `~/youtube-transcripts/{video-
 | Error | Cause | Solution |
 |-------|-------|----------|
 | `CouldNotRetrieveTranscript` | Video has captions disabled or unavailable | Inform user, suggest manual caption download |
-| Translation fails | Network issues | Check internet connection, retry |
+| Translation fails | Network issues or API changes | Check internet connection, retry, or install fallback library |
 | Summarization fails | Model load error | Check transformers installation |
 
 ### Recovery Strategies
