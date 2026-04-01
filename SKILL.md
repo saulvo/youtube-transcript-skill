@@ -53,14 +53,16 @@ vietnamese_text = translator.translate(english_text)
 # Fallback: import googletrans; Translator().translate(text, src='en', dest='vi')
 ```
 
-### Step 5: Generate Summary
-Use keyword-based extraction to identify key sentences and generate structured summary:
-```python
-def generate_summary_content(self, transcript_text: str, metadata: dict) -> str:
-    # Extract clean text (skip timestamps)
-    # Identify key sentences via keyword heuristics
-    # Generate: Tổng quan, Các điểm chính, Insights, Hành động tiếp theo
-```
+### Step 5: Generate Summary (Agent Task)
+After translation, the agent should generate a structured summary in Vietnamese.
+Read the Vietnamese transcript (`02_translation.txt`) and create a summary following
+the template in `summary.md`. Save the result as `03_summary.md` in the same folder.
+
+The agent should:
+- Read `02_translation.txt` to understand the video content
+- Extract key topics, main points, and insights
+- Format output following the `summary.md` template
+- Write final summary to `03_summary.md`
 
 ### Step 6: Save Output Files
 Save to `~/youtube-transcripts/{video-title-slug}_{timestamp}/`:
@@ -140,23 +142,24 @@ Example: `ai-scuffed-programming_20260331_143052`
 *Tự động tạo bởi YouTube Transcript Skill*
 ```
 
-## Summary Generation Logic
+## Summary Generation Logic (Agent Task)
 
-The `generate_summary_content()` method:
+When creating the summary, the agent should:
 
-1. **Extract clean text**: Removes timestamps from transcript
-2. **Count words**: Calculate total word count
-3. **Key sentences**: Uses keyword heuristics to identify important sentences:
-   - Keywords: `important`, `key`, `main`, `first`, `second`, `finally`, `step`, `how to`, `what is`, `why`, `tip`, `trick`, `learn`, `understand`, `remember`, `note`, `because`, `best`, `worst`, `better`, `vs`, `compare`, `example`
-   - Filters sentences > 50 characters
-   - Deduplicates by first 50 characters
-   - Takes top 10 results
+1. **Read the Vietnamese transcript**: Extract clean text by removing timestamps
+2. **Analyze content**:
+   - Identify main topics and themes
+   - Find key sentences using these indicators:
+     - Keywords: `important`, `key`, `main`, `first`, `second`, `finally`, `step`, `how to`, `what is`, `why`, `tip`, `trick`, `learn`, `understand`, `remember`, `note`, `because`, `best`, `worst`, `better`, `vs`, `compare`, `example`
+     - Sentences longer than 50 characters
+     - Avoid duplicates (check first 50 chars)
+3. **Generate structure**:
+   - **Tổng quan**: First ~300 characters as overview
+   - **Các điểm chính**: Top 10 key points
+   - **Insights**: Auto-detect content type (tutorial, Q&A, etc.) and video length
+   - **Hành động tiếp theo**: Standard action items
 
-4. **Insights**: Auto-generates based on content analysis:
-   - Step-by-step content detected
-   - Q&A content detected
-   - Video length category
-   - Word count
+4. **Output**: Follow the `summary.md` template format
 
 ## Translation Libraries
 
@@ -176,7 +179,7 @@ The script will try `deep-translator` first, then fall back to `googletrans` if 
 
 Install required packages:
 ```bash
-pip install youtube-transcript-api deep-translator transformers torch
+pip install youtube-transcript-api deep-translator
 ```
 
 For fallback translation capability:
@@ -188,15 +191,13 @@ pip install googletrans>=4.0.0-rc1
 
 ```bash
 python youtube_transcript.py <youtube_url>
-python youtube_transcript.py <youtube_url> --no-summarize
 python youtube_transcript.py <youtube_url> -o /path/to/output
 ```
 
 ## Error Handling
 
 - **No transcript available:** Inform user and suggest manual caption download
-- **Translation fails:** Save original transcript, skip summarization
-- **Summarization fails:** Save original transcript, skip summary
+- **Translation fails:** Save original transcript, skip translation
 - **Invalid URL:** Show usage instructions
 
 ## File Structure

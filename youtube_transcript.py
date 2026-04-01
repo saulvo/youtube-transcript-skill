@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-YouTube Transcript Extractor with Translation and Summarization
-Extracts transcripts, translates to Vietnamese, and generates AI summaries.
+YouTube Transcript Extractor with Translation
+Extracts transcripts and translates to Vietnamese.
 """
 
 import os
@@ -39,11 +39,6 @@ if not HAS_DEEP_TRANSLATOR and not HAS_GOOGLETANS:
     print("  pip install googletrans>=4.0.0-rc1")
     sys.exit(1)
 
-try:
-    from transformers import pipeline
-except ImportError:
-    print("Error: transformers not installed. Run: pip install transformers torch")
-    sys.exit(1)
 
 
 def slugify(text: str) -> str:
@@ -59,7 +54,6 @@ def slugify(text: str) -> str:
 class YouTubeTranscriptExtractor:
     def __init__(self, output_dir: str = "~/youtube-transcripts"):
         self.output_dir = Path(output_dir).expanduser()
-        self.summarizer = None
 
     def extract_video_id(self, url: str) -> str:
         patterns = [
@@ -143,109 +137,6 @@ class YouTubeTranscriptExtractor:
 
         return '\n'.join(translated_chunks)
 
-    def get_summarizer(self):
-        if self.summarizer is None:
-            print("Loading summarization model (facebook/bart-large-cnn)...")
-            self.summarizer = pipeline(
-                "summarization",
-                model="facebook/bart-large-cnn",
-                device=-1
-            )
-        return self.summarizer
-
-    def extract_clean_text(self, transcript_text: str) -> str:
-        text_lines = []
-        for line in transcript_text.split('\n'):
-            if re.match(r'\[\d{2}:\d{2}\]', line):
-                text_part = re.sub(r'^\[\d{2}:\d{2}\]\s*', '', line)
-                if text_part:
-                    text_lines.append(text_part)
-            elif line.strip():
-                text_lines.append(line)
-        return ' '.join(text_lines)
-
-    def generate_summary_content(self, transcript_text: str, metadata: dict) -> str:
-        clean_text = self.extract_clean_text(transcript_text)
-        word_count = len(clean_text.split())
-
-        sentences = re.split(r'[.!?]+', clean_text)
-        important_keywords = [
-            'important', 'key', 'main', 'first', 'second', 'finally',
-            'step', 'how to', 'what is', 'why', 'tip', 'trick',
-            'learn', 'understand', 'remember', 'note', 'because',
-            'best', 'worst', 'better', 'vs', 'compare', 'example'
-        ]
-
-        key_points = []
-        seen = set()
-        for s in sentences:
-            s = s.strip()
-            if len(s) > 50 and any(kw in s.lower() for kw in important_keywords):
-                if s.lower()[:50] not in seen:
-                    seen.add(s.lower()[:50])
-                    key_points.append(s)
-        key_points = key_points[:10]
-
-        insights = []
-        if 'step' in clean_text.lower() or 'how to' in clean_text.lower():
-            insights.append("- Video có hướng dẫn từng bước")
-        if '?' in clean_text:
-            insights.append("- Video trả lời các câu hỏi quan trọng")
-        if word_count > 2000:
-            insights.append("- Video dài, chứa nhiều thông tin chi tiết")
-        else:
-            insights.append("- Video ngắn gọn, tập trung vào điểm chính")
-        insights.append(f"- Tổng số từ: ~{word_count} từ")
-
-        overview = clean_text[:300] + '...' if len(clean_text) > 300 else clean_text
-
-        title = metadata.get('title') or 'Unknown Title'
-        channel = metadata.get('channel') or 'Unknown Channel'
-        url = metadata.get('url') or ''
-
-        summary_content = f"""# {title} - Tóm tắt
-
-**Tiêu đề gốc:** {title}
-**Kênh:** {channel}
-**Link:** {url}
-**Độ dài:** ~{word_count} từ
-**Ngày tạo:** {datetime.now().strftime('%Y-%m-%d %H:%M')}
-
----
-
-## Tổng quan
-
-{overview}
-
-## Các điểm chính
-
-"""
-
-        for i, point in enumerate(key_points, 1):
-            summary_content += f"{i}. {point.strip()}\n\n"
-
-        summary_content += """## Insights
-
-"""
-        for insight in insights:
-            summary_content += f"{insight}\n"
-
-        summary_content += """
-
-## Hành động tiếp theo
-
-- Đọc lại transcript gốc để hiểu sâu hơn
-- Thực hành các concepts được đề cập
-- Lưu vào folder knowledge base phù hợp
-- Chia sẻ với người khác nếu thấy hữu ích
-
----
-
-*Tự động tạo bởi YouTube Transcript Skill*
-"""
-
-        return summary_content
-
     def extract_video_info(self, video_id: str) -> dict:
         try:
             import urllib.request
@@ -300,7 +191,7 @@ class YouTubeTranscriptExtractor:
         print(f"Saved: {output_path}")
         return output_path
 
-    def process(self, youtube_url: str, translate: bool = True, summarize: bool = True):
+    def process(self, youtube_url: str):
         print(f"\nProcessing: {youtube_url}\n")
 
         video_id = self.extract_video_id(youtube_url)
@@ -321,14 +212,9 @@ class YouTubeTranscriptExtractor:
         self.save_metadata_json(output_folder, video_id, video_info)
         self.save_text_file(output_folder, original_text, "01_original.txt")
 
-        if summarize:
-            print("\nTranslating to Vietnamese...")
-            vietnamese_text = self.translate_to_vietnamese(original_text)
-            self.save_text_file(output_folder, vietnamese_text, "02_translation.txt")
-
-            print("\nGenerating summary...")
-            summary_content = self.generate_summary_content(vietnamese_text, video_info)
-            self.save_text_file(output_folder, summary_content, "03_summary.md")
+        print("\nTranslating to Vietnamese...")
+        vietnamese_text = self.translate_to_vietnamese(original_text)
+        self.save_text_file(output_folder, vietnamese_text, "02_translation.txt")
 
         print(f"\nDone! Files saved to: {output_folder}")
         return str(output_folder)
@@ -336,7 +222,7 @@ class YouTubeTranscriptExtractor:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="YouTube Transcript Extractor with Translation and Summarization"
+        description="YouTube Transcript Extractor with Translation"
     )
     parser.add_argument(
         "url",
@@ -347,21 +233,13 @@ def main():
         default="~/youtube-transcripts",
         help="Output directory (default: ~/youtube-transcripts)"
     )
-    parser.add_argument(
-        "--no-summarize",
-        action="store_true",
-        help="Skip AI summarization (only fetch transcript)"
-    )
 
     args = parser.parse_args()
 
     extractor = YouTubeTranscriptExtractor(output_dir=args.output)
 
     try:
-        output_path = extractor.process(
-            args.url,
-            summarize=not args.no_summarize
-        )
+        output_path = extractor.process(args.url)
         print(f"\nOutput directory: {output_path}")
     except ValueError as e:
         print(f"\nError: {e}")
